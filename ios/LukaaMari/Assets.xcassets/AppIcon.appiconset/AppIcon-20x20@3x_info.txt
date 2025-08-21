@@ -1,0 +1,6 @@
+Lukaa Mari iOS Icon - 60x60
+Logical Size: 20x20@3x
+Generated from: assets/ic_launcher.svg
+
+To generate actual PNG files, use:
+inkscape --export-png=AppIcon-20x20@3x.png --export-width=60 --export-height=60 ../../../assets/ic_launcher.svg

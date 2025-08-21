@@ -1,0 +1,10 @@
+Lukaa Mari Icon - 192x192
+Density: xxxhdpi
+Generated from: assets/ic_launcher.svg
+
+To generate actual PNG files, use:
+inkscape --export-png=ic_launcher.png --export-width=192 --export-height=192 ../../../../../assets/ic_launcher.svg
+
+Or use online SVG to PNG converters:
+- https://svgtopng.com/
+- https://cloudconvert.com/svg-to-png

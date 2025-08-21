@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <!-- Gradient definitions -->
+    <radialGradient id="skyGradient" cx="50%" cy="30%" r="70%">
+      <stop offset="0%" style="stop-color:#87CEEB;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#4682B4;stop-opacity:1" />
+    </radialGradient>
+    
+    <linearGradient id="groundGradient" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#90EE90;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#228B22;stop-opacity:1" />
+    </linearGradient>
+    
+    <linearGradient id="houseGradient" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#F5DEB3;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#DEB887;stop-opacity:1" />
+    </linearGradient>
+    
+    <linearGradient id="roofGradient" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#CD853F;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#A0522D;stop-opacity:1" />
+    </linearGradient>
+    
+    <radialGradient id="playerGradient" cx="50%" cy="30%" r="70%">
+      <stop offset="0%" style="stop-color:#FFB6C1;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#FF69B4;stop-opacity:1" />
+    </radialGradient>
+    
+    <radialGradient id="seekerGradient" cx="50%" cy="30%" r="70%">
+      <stop offset="0%" style="stop-color:#98FB98;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#32CD32;stop-opacity:1" />
+    </radialGradient>
+  </defs>
+  
+  <!-- Background circle -->
+  <circle cx="512" cy="512" r="480" fill="url(#skyGradient)" stroke="#4682B4" stroke-width="16"/>
+  
+  <!-- Ground -->
+  <ellipse cx="512" cy="840" rx="400" ry="120" fill="url(#groundGradient)"/>
+  
+  <!-- Houses -->
+  <!-- House 1 -->
+  <g id="house1">
+    <rect x="200" y="560" width="160" height="200" fill="url(#houseGradient)" stroke="#8B4513" stroke-width="4"/>
+    <polygon points="180,560 280,480 380,560" fill="url(#roofGradient)" stroke="#654321" stroke-width="4"/>
+    <rect x="230" y="640" width="40" height="60" fill="#8B4513"/>
+    <rect x="310" y="600" width="30" height="30" fill="#87CEEB" stroke="#4682B4" stroke-width="2"/>
+  </g>
+  
+  <!-- House 2 -->
+  <g id="house2">
+    <rect x="640" y="580" width="180" height="180" fill="url(#houseGradient)" stroke="#8B4513" stroke-width="4"/>
+    <polygon points="620,580 730,500 840,580" fill="url(#roofGradient)" stroke="#654321" stroke-width="4"/>
+    <rect x="680" y="660" width="50" height="70" fill="#8B4513"/>
+    <rect x="760" y="620" width="36" height="36" fill="#87CEEB" stroke="#4682B4" stroke-width="2"/>
+  </g>
+  
+  <!-- Trees -->
+  <g id="tree1">
+    <rect x="400" y="680" width="20" height="80" fill="#8B4513"/>
+    <circle cx="410" cy="670" r="50" fill="#228B22"/>
+  </g>
+  
+  <g id="tree2">
+    <rect x="560" y="690" width="16" height="70" fill="#8B4513"/>
+    <circle cx="568" cy="680" r="40" fill="#32CD32"/>
+  </g>
+  
+  <!-- Players -->
+  <!-- Hiding player (behind house) -->
+  <g id="hidingPlayer">
+    <circle cx="320" cy="720" r="24" fill="url(#playerGradient)" stroke="#FF1493" stroke-width="4"/>
+    <circle cx="320" cy="690" r="16" fill="url(#playerGradient)" stroke="#FF1493" stroke-width="2"/>
+  </g>
+  
+  <!-- Seeking player -->
+  <g id="seekingPlayer">
+    <circle cx="512" cy="720" r="24" fill="url(#seekerGradient)" stroke="#228B22" stroke-width="4"/>
+    <circle cx="512" cy="690" r="16" fill="url(#seekerGradient)" stroke="#228B22" stroke-width="2"/>
+  </g>
+  
+  <!-- Search effect around seeker -->
+  <circle cx="512" cy="720" r="60" fill="none" stroke="#FFD700" stroke-width="6" opacity="0.6"/>
+  
+  <!-- Game title text -->
+  <text x="512" y="240" text-anchor="middle" font-family="Arial, sans-serif" font-size="72" font-weight="bold" fill="#FFFFFF" stroke="#000000" stroke-width="2">
+    LUKAA
+  </text>
+  <text x="512" y="320" text-anchor="middle" font-family="Arial, sans-serif" font-size="72" font-weight="bold" fill="#FFFFFF" stroke="#000000" stroke-width="2">
+    MARI
+  </text>
+  
+  <!-- Subtitle -->
+  <text x="512" y="380" text-anchor="middle" font-family="Arial, sans-serif" font-size="32" fill="#FFD700" opacity="0.8">
+    Hide &amp; Seek
+  </text>
+  
+  <!-- Sparkles -->
+  <circle cx="300" cy="300" r="6" fill="#FFD700"/>
+  <circle cx="760" cy="360" r="6" fill="#FFD700"/>
+  <circle cx="640" cy="240" r="6" fill="#FFD700"/>
+  
+  <!-- Outer glow -->
+  <circle cx="512" cy="512" r="480" fill="none" stroke="#FFD700" stroke-width="8" opacity="0.5"/>
+</svg>

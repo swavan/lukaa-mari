@@ -1,0 +1,42 @@
+name: LukaaMari
+targets:
+  LukaaMari:
+    type: application
+    platform: iOS
+    deploymentTarget: "13.0"
+    sources:
+      - main.m
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.lukaaMari.hideandseek
+      DEVELOPMENT_TEAM: X8MPK38329
+      LIBRARY_SEARCH_PATHS:
+        - $(inherited)
+        - ../target/ios
+      OTHER_LDFLAGS:
+        - -llukaa_mari
+        - -framework
+        - AudioToolbox
+        - -framework
+        - Foundation
+        - -framework
+        - UIKit
+        - -framework
+        - CoreGraphics
+      FRAMEWORK_SEARCH_PATHS:
+        - $(inherited)
+        - $(PROJECT_DIR)
+      CODE_SIGN_IDENTITY: "Apple Development"
+      CODE_SIGN_STYLE: Automatic
+      TARGETED_DEVICE_FAMILY: "1,2"
+      IPHONEOS_DEPLOYMENT_TARGET: "13.0"
+    info:
+      path: Info.plist
+schemes:
+  LukaaMari:
+    build:
+      targets:
+        LukaaMari: all
+    run:
+      config: Debug
+    archive:
+      config: Release
