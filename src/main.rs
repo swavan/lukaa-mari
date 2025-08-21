@@ -55,7 +55,7 @@ fn main() {
                 .set(ImagePlugin::default_nearest()),
             MenuPlugin,
             NetworkingPlugin,
-            // GamePlugin will be added later when we solve the startup conflict
+            GamePlugin,
         ))
         .add_systems(Startup, setup_window_icon)
         .add_systems(Update, apply_window_icon)

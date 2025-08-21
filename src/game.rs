@@ -18,11 +18,11 @@ impl Plugin for GamePlugin {
             .add_plugins((
                 PlayerPlugin,
                 WorldPlugin,
-                NetworkingPlugin,
             ))
             .init_resource::<GameState>()
+            .init_resource::<MultiplayerState>()
             .add_systems(Startup, setup_game)
-                        .add_systems(Update, (
+            .add_systems(Update, (
                 update_game_state,
                 handle_network_controls,
                 handle_player_interactions,
@@ -32,7 +32,9 @@ impl Plugin for GamePlugin {
                 ensure_minimum_players,
                 follow_player_camera,
                 animate_title,
-                crate::networking::update_ai_players,
+                handle_network_events,
+                sync_remote_players,
+                manage_game_session,
             ));
     }
 }
@@ -47,7 +49,27 @@ pub struct GameState {
     pub total_players: u32,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Resource, Default)]
+pub struct MultiplayerState {
+    pub remote_players: std::collections::HashMap<u64, RemotePlayer>,
+    pub is_host: bool,
+    pub session_active: bool,
+    pub last_sync: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct RemotePlayer {
+    pub id: u64,
+    pub name: String,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub is_seeker: bool,
+    pub is_hidden: bool,
+    pub is_found: bool,
+    pub entity: Option<Entity>,
+}
+
+#[derive(Default, PartialEq, Clone, Debug)]
 pub enum GamePhase {
     #[default]
     Lobby,
@@ -493,3 +515,258 @@ fn handle_network_controls(
         }
     }
 }
+
+// New multiplayer systems for enhanced functionality
+
+fn handle_network_events(
+    mut network_events: EventReader<NetworkEvent>,
+    mut game_state: ResMut<GameState>,
+    mut multiplayer_state: ResMut<MultiplayerState>,
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for event in network_events.read() {
+        match event {
+            NetworkEvent::PlayerJoined { player_id, name } => {
+                info!("🎮 Player {} ({}) joined the game", player_id, name);
+                
+                // Create remote player entity
+                let player_mesh = meshes.add(Capsule3d::new(0.5, 1.5));
+                let player_material = materials.add(StandardMaterial {
+                    base_color: Color::srgb(0.9, 0.2, 0.2), // Different color for remote players
+                    ..default()
+                });
+                
+                let entity = commands.spawn((
+                    Mesh3d(player_mesh),
+                    MeshMaterial3d(player_material),
+                    Transform::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+                    RemotePlayerMarker,
+                )).id();
+                
+                let remote_player = RemotePlayer {
+                    id: *player_id,
+                    name: name.clone(),
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    is_seeker: false,
+                    is_hidden: false,
+                    is_found: false,
+                    entity: Some(entity),
+                };
+                
+                multiplayer_state.remote_players.insert(*player_id, remote_player);
+            }
+            
+            NetworkEvent::PlayerLeft { player_id } => {
+                info!("🚪 Player {} left the game", player_id);
+                
+                if let Some(remote_player) = multiplayer_state.remote_players.remove(player_id) {
+                    if let Some(entity) = remote_player.entity {
+                        commands.entity(entity).despawn();
+                    }
+                }
+            }
+            
+            NetworkEvent::PlayerMoved { player_id, position, rotation } => {
+                if let Some(remote_player) = multiplayer_state.remote_players.get_mut(player_id) {
+                    remote_player.position = *position;
+                    remote_player.rotation = *rotation;
+                }
+            }
+            
+            NetworkEvent::GameStarted { seeker_id } => {
+                info!("🎯 Game started! Player {} is the seeker", seeker_id);
+                game_state.phase = GamePhase::Hiding;
+                game_state.seeker_id = Some(*seeker_id);
+                game_state.hiding_time_left = HIDING_TIME;
+                game_state.game_time_left = SEEKING_TIME;
+                multiplayer_state.session_active = true;
+            }
+            
+            NetworkEvent::GameEnded { winner } => {
+                info!("🏆 Game ended! Winner: {}", winner);
+                game_state.phase = GamePhase::GameOver;
+                multiplayer_state.session_active = false;
+            }
+            
+            NetworkEvent::PlayerFound { seeker_id, found_id } => {
+                info!("👀 Player {} found player {}!", seeker_id, found_id);
+                
+                if !game_state.players_found.contains(found_id) {
+                    game_state.players_found.push(*found_id);
+                }
+                
+                if let Some(remote_player) = multiplayer_state.remote_players.get_mut(found_id) {
+                    remote_player.is_found = true;
+                }
+            }
+            
+            NetworkEvent::PlayerHiding { player_id, is_hidden } => {
+                if let Some(remote_player) = multiplayer_state.remote_players.get_mut(player_id) {
+                    remote_player.is_hidden = *is_hidden;
+                }
+            }
+            
+            _ => {}
+        }
+    }
+}
+
+fn sync_remote_players(
+    multiplayer_state: Res<MultiplayerState>,
+    mut remote_player_query: Query<&mut Transform, With<RemotePlayerMarker>>,
+) {
+    for (player_id, remote_player) in &multiplayer_state.remote_players {
+        if let Some(entity) = remote_player.entity {
+            if let Ok(mut transform) = remote_player_query.get_mut(entity) {
+                transform.translation = remote_player.position;
+                transform.rotation = remote_player.rotation;
+            }
+        }
+    }
+}
+
+fn manage_game_session(
+    mut game_state: ResMut<GameState>,
+    mut multiplayer_state: ResMut<MultiplayerState>,
+    time: Res<Time>,
+    network_state: Res<NetworkState>,
+    local_players: Query<&Player, With<LocalPlayer>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+) {
+    if !multiplayer_state.session_active {
+        return;
+    }
+    
+    match game_state.phase {
+        GamePhase::Hiding => {
+            game_state.hiding_time_left -= time.delta_secs();
+            
+            if game_state.hiding_time_left <= 0.0 {
+                game_state.phase = GamePhase::Seeking;
+                game_state.game_time_left = SEEKING_TIME;
+                info!("🔍 Hiding time over! Seeking phase started");
+            }
+            
+            // Handle hiding action
+            if keyboard.just_pressed(KeyCode::KeyH) {
+                for player in local_players.iter() {
+                    let new_hidden_state = !player.is_hidden;
+                    notify_player_hiding(player.id, new_hidden_state);
+                    info!("Player {} is now {}", player.id, if new_hidden_state { "hidden" } else { "visible" });
+                }
+            }
+        }
+        
+        GamePhase::Seeking => {
+            game_state.game_time_left -= time.delta_secs();
+            
+            if game_state.game_time_left <= 0.0 {
+                // Time's up - hiders win
+                game_state.phase = GamePhase::GameOver;
+                multiplayer_state.session_active = false;
+                end_game_session("Hiders".to_string());
+                info!("⏰ Time's up! Hiders win!");
+            } else if game_state.players_found.len() >= (multiplayer_state.remote_players.len() + local_players.iter().count() - 1) {
+                // All players found - seeker wins
+                game_state.phase = GamePhase::GameOver;
+                multiplayer_state.session_active = false;
+                if let Some(seeker_id) = game_state.seeker_id {
+                    end_game_session(format!("Seeker (Player {})", seeker_id));
+                }
+                info!("🎯 All players found! Seeker wins!");
+            }
+            
+            // Handle finding action (for seekers)
+            if keyboard.just_pressed(KeyCode::KeyF) {
+                if let Some(seeker_id) = game_state.seeker_id {
+                    for player in local_players.iter() {
+                        if player.id == seeker_id {
+                            // Find nearest player within range
+                            for (remote_id, remote_player) in &multiplayer_state.remote_players {
+                                if !remote_player.is_found && remote_player.position.distance(Vec3::ZERO) < 3.0 {
+                                    notify_player_found(seeker_id, *remote_id);
+                                    info!("🎯 Player {} found player {}!", seeker_id, remote_id);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        
+        GamePhase::GameOver => {
+            // Handle game restart
+            if keyboard.just_pressed(KeyCode::KeyR) && multiplayer_state.is_host {
+                game_state.phase = GamePhase::Lobby;
+                game_state.seeker_id = None;
+                game_state.players_found.clear();
+                game_state.hiding_time_left = 0.0;
+                game_state.game_time_left = 0.0;
+                multiplayer_state.session_active = false;
+                info!("🔄 Game reset to lobby");
+            }
+        }
+        
+        _ => {}
+    }
+    
+    // Sync game state if we're the host
+    if multiplayer_state.is_host {
+        multiplayer_state.last_sync += time.delta_secs();
+        if multiplayer_state.last_sync >= 1.0 {
+            // Broadcast game state every second
+            multiplayer_state.last_sync = 0.0;
+            // Game state broadcasting is handled by broadcast_game_state system
+        }
+    }
+}
+
+// Start a new game session (called from menu)
+pub fn start_new_game_session(
+    mut game_state: ResMut<GameState>,
+    mut multiplayer_state: ResMut<MultiplayerState>,
+    network_state: Res<NetworkState>,
+    local_players: Query<&Player, With<LocalPlayer>>,
+) {
+    if !multiplayer_state.is_host {
+        warn!("Only host can start game session");
+        return;
+    }
+    
+    let total_players = multiplayer_state.remote_players.len() + local_players.iter().count();
+    
+    if total_players < MIN_PLAYERS {
+        warn!("Not enough players to start game (need {}, have {})", MIN_PLAYERS, total_players);
+        return;
+    }
+    
+    // Select random seeker
+    let mut all_player_ids: Vec<u64> = multiplayer_state.remote_players.keys().copied().collect();
+    for player in local_players.iter() {
+        all_player_ids.push(player.id);
+    }
+    
+    if !all_player_ids.is_empty() {
+        let mut rng = rand::thread_rng();
+        let seeker_index = rng.gen_range(0..all_player_ids.len());
+        let seeker_id = all_player_ids[seeker_index];
+        
+        game_state.seeker_id = Some(seeker_id);
+        game_state.phase = GamePhase::Hiding;
+        game_state.hiding_time_left = HIDING_TIME;
+        game_state.game_time_left = SEEKING_TIME;
+        game_state.players_found.clear();
+        multiplayer_state.session_active = true;
+        
+        // Notify all players
+        start_game_session(seeker_id);
+        info!("🎮 Started new game session with {} players, seeker: {}", total_players, seeker_id);
+    }
+}
+
+#[derive(Component)]
+pub struct RemotePlayerMarker;

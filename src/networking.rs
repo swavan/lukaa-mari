@@ -113,8 +113,61 @@ mod desktop_networking {
         ConnectionEstablished { peer_id: String },
         PlayerJoined { player_id: u64, name: String },
         PlayerLeft { player_id: u64 },
-        PlayerMoved { player_id: u64, position: Vec3 },
+        PlayerMoved { player_id: u64, position: Vec3, rotation: Quat },
         GameStateChanged { seekers: Vec<u64>, hiders: Vec<u64> },
+        GameStarted { seeker_id: u64 },
+        GameEnded { winner: String },
+        PlayerFound { seeker_id: u64, found_id: u64 },
+        PlayerHiding { player_id: u64, is_hidden: bool },
+    }
+
+    // Network message types for P2P communication
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+    pub enum NetworkMessage {
+        PlayerUpdate {
+            player_id: u64,
+            position: [f32; 3],
+            rotation: [f32; 4],
+            is_seeker: bool,
+            is_hidden: bool,
+            is_found: bool,
+        },
+        GameStateUpdate {
+            phase: GamePhase,
+            seeker_id: Option<u64>,
+            players_found: Vec<u64>,
+            hiding_time_left: f32,
+            game_time_left: f32,
+        },
+        PlayerJoin {
+            player_id: u64,
+            name: String,
+        },
+        PlayerLeave {
+            player_id: u64,
+        },
+        StartGame {
+            seeker_id: u64,
+        },
+        EndGame {
+            winner: String,
+        },
+        PlayerFound {
+            seeker_id: u64,
+            found_id: u64,
+        },
+        PlayerHiding {
+            player_id: u64,
+            is_hidden: bool,
+        },
+    }
+
+    #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+    pub enum GamePhase {
+        Lobby,
+        Hiding,
+        Seeking,
+        GameOver,
     }
 
     pub struct NetworkingPlugin;
@@ -225,7 +278,7 @@ mod desktop_networking {
         }
 
         // Handle incoming messages
-        receive_messages(network_state, events);
+        receive_messages(network_state, events, None);
     }
 
     fn discover_peers(
@@ -343,7 +396,8 @@ mod desktop_networking {
 
     fn receive_messages(
         mut network_state: ResMut<NetworkState>,
-        mut _events: EventWriter<NetworkEvent>,
+        mut events: EventWriter<NetworkEvent>,
+        mut game_state: Option<ResMut<crate::game::GameState>>,
     ) {
         // Handle incoming UDP messages
         if let Ok(socket_guard) = GAME_SOCKET.lock() {
@@ -354,61 +408,73 @@ mod desktop_networking {
                 match socket.recv_from(&mut buf) {
                     Ok((amt, src)) => {
                         let data = &buf[..amt];
-                        let message = String::from_utf8_lossy(data);
-                        info!("📨 Received {} bytes from {}: {}", amt, src, message);
                         
-                        // Parse and handle message types
-                        if message.starts_with("LUKAA_MARI_JOIN:") {
-                            info!("🤝 JOIN message received from {}", src);
+                        // Try to deserialize as NetworkMessage first
+                        if let Ok(network_message) = bincode::deserialize::<NetworkMessage>(data) {
+                            handle_network_message(network_message, &mut network_state, &mut events, game_state.as_deref_mut());
+                        } else {
+                            // Fallback to string-based messages for backward compatibility
+                            let message = String::from_utf8_lossy(data);
+                            info!("📨 Received {} bytes from {}: {}", amt, src, message);
                             
-                            // Extract player info and add to connected players
-                            let player_id = rand::random::<u64>();
-                            let peer_id = format!("peer_{}", src.port());
-                            
-                            network_state.connected_players.insert(player_id, NetworkPlayer {
-                                id: player_id,
-                                peer_id: peer_id.clone(),
-                                position: Vec3::ZERO,
-                                is_seeker: false,
-                                is_hidden: false,
-                            });
-                            
-                            info!("👥 Added player {} ({}), total players: {}", 
-                                player_id, peer_id, network_state.connected_players.len());
-                            
-                            // Send welcome response
-                            let welcome_msg = format!("LUKAA_MARI_WELCOME:Connected:PlayerId:{}", player_id);
-                            if let Err(e) = socket.send_to(welcome_msg.as_bytes(), src) {
-                                warn!("Failed to send welcome response: {}", e);
-                            } else {
-                                info!("✉️ Sent WELCOME response to {}", src);
-                            }
-                            
-                            // Update host to Connected status when player joins
-                            network_state.connection_status = ConnectionStatus::Connected;
-                            info!("🎮 Host transitioned to Connected status after player joined");
-                            
-                        } else if message.starts_with("LUKAA_MARI_WELCOME:") {
-                            info!("🎉 WELCOME message received from host {}", src);
-                            
-                            // Extract player ID if provided
-                            if let Some(player_id_part) = message.split("PlayerId:").nth(1) {
-                                if let Ok(player_id) = player_id_part.parse::<u64>() {
-                                    network_state.local_player_id = player_id;
-                                    info!("🆔 Assigned player ID: {}", player_id);
+                            // Parse and handle legacy message types
+                            if message.starts_with("LUKAA_MARI_JOIN:") {
+                                info!("🤝 JOIN message received from {}", src);
+                                
+                                // Extract player info and add to connected players
+                                let player_id = rand::random::<u64>();
+                                let peer_id = format!("peer_{}", src.port());
+                                
+                                network_state.connected_players.insert(player_id, NetworkPlayer {
+                                    id: player_id,
+                                    peer_id: peer_id.clone(),
+                                    position: Vec3::ZERO,
+                                    is_seeker: false,
+                                    is_hidden: false,
+                                });
+                                
+                                info!("👥 Added player {} ({}), total players: {}", 
+                                    player_id, peer_id, network_state.connected_players.len());
+                                
+                                // Send welcome response
+                                let welcome_msg = format!("LUKAA_MARI_WELCOME:Connected:PlayerId:{}", player_id);
+                                if let Err(e) = socket.send_to(welcome_msg.as_bytes(), src) {
+                                    warn!("Failed to send welcome response: {}", e);
+                                } else {
+                                    info!("✉️ Sent WELCOME response to {}", src);
                                 }
+                                
+                                // Update host to Connected status when player joins
+                                network_state.connection_status = ConnectionStatus::Connected;
+                                info!("🎮 Host transitioned to Connected status after player joined");
+                                
+                                events.send(NetworkEvent::PlayerJoined { 
+                                    player_id, 
+                                    name: format!("Player {}", player_id)
+                                });
+                                
+                            } else if message.starts_with("LUKAA_MARI_WELCOME:") {
+                                info!("🎉 WELCOME message received from host {}", src);
+                                
+                                // Extract player ID if provided
+                                if let Some(player_id_part) = message.split("PlayerId:").nth(1) {
+                                    if let Ok(player_id) = player_id_part.parse::<u64>() {
+                                        network_state.local_player_id = player_id;
+                                        info!("🆔 Assigned player ID: {}", player_id);
+                                    }
+                                }
+                                
+                                // Update client to Connected status
+                                network_state.connection_status = ConnectionStatus::Connected;
+                                info!("🎮 Client transitioned to Connected status after welcome");
+                                
+                            } else if message.starts_with("LUKAA_MARI_GAME_START:") {
+                                info!("🚀 GAME_START message received from host {}", src);
+                                
+                                // Start the game for this client
+                                network_state.game_started = true;
+                                info!("🎮 Game started! Players can now move and play hide-and-seek");
                             }
-                            
-                            // Update client to Connected status
-                            network_state.connection_status = ConnectionStatus::Connected;
-                            info!("🎮 Client transitioned to Connected status after welcome");
-                            
-                        } else if message.starts_with("LUKAA_MARI_GAME_START:") {
-                            info!("🚀 GAME_START message received from host {}", src);
-                            
-                            // Start the game for this client
-                            network_state.game_started = true;
-                            info!("🎮 Game started! Players can now move and play hide-and-seek");
                         }
                     }
                     Err(e) => {
@@ -422,6 +488,90 @@ mod desktop_networking {
         }
     }
 
+    fn handle_network_message(
+        message: NetworkMessage,
+        network_state: &mut NetworkState,
+        events: &mut EventWriter<NetworkEvent>,
+        game_state: Option<&mut crate::game::GameState>,
+    ) {
+        match message {
+            NetworkMessage::PlayerUpdate { player_id, position, rotation, is_seeker, is_hidden, is_found } => {
+                let pos = Vec3::from_array(position);
+                let rot = Quat::from_array(rotation);
+                
+                // Update player in network state
+                if let Some(player) = network_state.connected_players.get_mut(&player_id) {
+                    player.position = pos;
+                    player.is_seeker = is_seeker;
+                    player.is_hidden = is_hidden;
+                }
+                
+                events.send(NetworkEvent::PlayerMoved { player_id, position: pos, rotation: rot });
+            }
+            
+            NetworkMessage::GameStateUpdate { phase, seeker_id, players_found, hiding_time_left, game_time_left } => {
+                if let Some(game_state) = game_state {
+                    game_state.phase = match phase {
+                        GamePhase::Lobby => crate::game::GamePhase::Lobby,
+                        GamePhase::Hiding => crate::game::GamePhase::Hiding,
+                        GamePhase::Seeking => crate::game::GamePhase::Seeking,
+                        GamePhase::GameOver => crate::game::GamePhase::GameOver,
+                    };
+                    game_state.seeker_id = seeker_id;
+                    game_state.players_found = players_found;
+                    game_state.hiding_time_left = hiding_time_left;
+                    game_state.game_time_left = game_time_left;
+                }
+                
+                let seekers = if let Some(id) = seeker_id { vec![id] } else { vec![] };
+                let hiders: Vec<u64> = network_state.connected_players.keys()
+                    .filter(|&&id| Some(id) != seeker_id)
+                    .copied()
+                    .collect();
+                    
+                events.send(NetworkEvent::GameStateChanged { seekers, hiders });
+            }
+            
+            NetworkMessage::PlayerJoin { player_id, name } => {
+                network_state.connected_players.insert(player_id, NetworkPlayer {
+                    id: player_id,
+                    peer_id: format!("peer_{}", player_id),
+                    position: Vec3::ZERO,
+                    is_seeker: false,
+                    is_hidden: false,
+                });
+                
+                events.send(NetworkEvent::PlayerJoined { player_id, name });
+            }
+            
+            NetworkMessage::PlayerLeave { player_id } => {
+                network_state.connected_players.remove(&player_id);
+                events.send(NetworkEvent::PlayerLeft { player_id });
+            }
+            
+            NetworkMessage::StartGame { seeker_id } => {
+                network_state.game_started = true;
+                events.send(NetworkEvent::GameStarted { seeker_id });
+            }
+            
+            NetworkMessage::EndGame { winner } => {
+                network_state.game_started = false;
+                events.send(NetworkEvent::GameEnded { winner });
+            }
+            
+            NetworkMessage::PlayerFound { seeker_id, found_id } => {
+                events.send(NetworkEvent::PlayerFound { seeker_id, found_id });
+            }
+            
+            NetworkMessage::PlayerHiding { player_id, is_hidden } => {
+                if let Some(player) = network_state.connected_players.get_mut(&player_id) {
+                    player.is_hidden = is_hidden;
+                }
+                events.send(NetworkEvent::PlayerHiding { player_id, is_hidden });
+            }
+        }
+    }
+
     pub fn sync_player_positions(
         network_state: Res<NetworkState>,
         local_players: Query<(&crate::player::Player, &Transform), With<crate::player::LocalPlayer>>,
@@ -431,31 +581,48 @@ mod desktop_networking {
         }
 
         for (player, transform) in local_players.iter() {
-            send_player_movement(player.id, transform.translation);
+            let message = NetworkMessage::PlayerUpdate {
+                player_id: player.id,
+                position: transform.translation.to_array(),
+                rotation: transform.rotation.to_array(),
+                is_seeker: player.is_seeker,
+                is_hidden: player.is_hidden,
+                is_found: player.is_found,
+            };
+            
+            broadcast_message(&message);
         }
     }
 
     pub fn broadcast_game_state(
         network_state: Res<NetworkState>,
-        players: Query<&crate::player::Player>,
+        game_state: Option<Res<crate::game::GameState>>,
     ) {
         if network_state.connection_status != ConnectionStatus::Connected {
             return;
         }
 
-        let mut seekers = Vec::new();
-        let mut hiders = Vec::new();
+        if let Some(game_state) = game_state {
+            let phase = match game_state.phase {
+                crate::game::GamePhase::Lobby => GamePhase::Lobby,
+                crate::game::GamePhase::Hiding => GamePhase::Hiding,
+                crate::game::GamePhase::Seeking => GamePhase::Seeking,
+                crate::game::GamePhase::GameOver => GamePhase::GameOver,
+            };
 
-        for player in players.iter() {
-            if player.is_seeker {
-                seekers.push(player.id);
-            } else {
-                hiders.push(player.id);
-            }
+            let message = NetworkMessage::GameStateUpdate {
+                phase,
+                seeker_id: game_state.seeker_id,
+                players_found: game_state.players_found.clone(),
+                hiding_time_left: game_state.hiding_time_left,
+                game_time_left: game_state.game_time_left,
+            };
+            
+            broadcast_message(&message);
         }
 
-        // Broadcast game state to all connected peers
-        info!("Broadcasting game state: {} seekers, {} hiders", seekers.len(), hiders.len());
+        // The seekers/hiders logic is now handled by the game state update
+        info!("Game state broadcast complete");
     }
 
     pub fn display_connection_info(
@@ -578,7 +745,7 @@ mod desktop_networking {
     }
 
     pub fn send_player_movement(_player_id: u64, _position: Vec3) {
-        // Send player movement via UDP
+        // Legacy function - now handled by sync_player_positions with NetworkMessage
     }
 
     pub fn spawn_ai_player(commands: &mut Commands, id: u64, position: Vec3) {
@@ -600,6 +767,63 @@ mod desktop_networking {
         ));
         
         info!("Spawned AI player {} at position {:?}", id, position);
+    }
+
+    // New helper functions for the enhanced networking system
+    pub fn broadcast_message(message: &NetworkMessage) {
+        if let Ok(serialized) = bincode::serialize(message) {
+            if let Ok(socket_guard) = GAME_SOCKET.lock() {
+                if let Some(socket) = socket_guard.as_ref() {
+                    // For now, broadcast to known peers (in a real implementation, you'd track peer addresses)
+                    for port in 7878..7900 {
+                        let addr = format!("127.0.0.1:{}", port);
+                        let _ = socket.send_to(&serialized, addr);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn send_to_peer(message: &NetworkMessage, peer_address: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let serialized = bincode::serialize(message)?;
+        
+        if let Ok(socket_guard) = GAME_SOCKET.lock() {
+            if let Some(socket) = socket_guard.as_ref() {
+                socket.send_to(&serialized, peer_address)?;
+            }
+        }
+        
+        Ok(())
+    }
+
+    pub fn start_game_session(seeker_id: u64) {
+        let message = NetworkMessage::StartGame { seeker_id };
+        broadcast_message(&message);
+    }
+
+    pub fn end_game_session(winner: String) {
+        let message = NetworkMessage::EndGame { winner };
+        broadcast_message(&message);
+    }
+
+    pub fn notify_player_found(seeker_id: u64, found_id: u64) {
+        let message = NetworkMessage::PlayerFound { seeker_id, found_id };
+        broadcast_message(&message);
+    }
+
+    pub fn notify_player_hiding(player_id: u64, is_hidden: bool) {
+        let message = NetworkMessage::PlayerHiding { player_id, is_hidden };
+        broadcast_message(&message);
+    }
+
+    pub fn join_player_to_game(player_id: u64, name: String) {
+        let message = NetworkMessage::PlayerJoin { player_id, name };
+        broadcast_message(&message);
+    }
+
+    pub fn remove_player_from_game(player_id: u64) {
+        let message = NetworkMessage::PlayerLeave { player_id };
+        broadcast_message(&message);
     }
 }
 

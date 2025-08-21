@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use bevy::ui::Display;
 use crate::networking::{ConnectionStatus, NetworkState};
 use crate::networking::*;
+use rand::Rng;
 
 // Simple system to test if mouse input is working at all
 fn test_mouse_input_system(
@@ -154,21 +155,14 @@ pub struct AnimatedMenuTitle {
 }
 
 fn setup_menu(mut commands: Commands) {
-    // Setup camera once (shared for all menu screens)
+    // Setup 2D camera for menu UI with explicit order to avoid conflicts
     commands.spawn((
-        Camera3d::default(),
-        Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-        MenuCamera, // Add marker component for cleanup
-    ));
-    
-    // Add ambient lighting for the menu
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 3000.0,
-            shadows_enabled: false,
+        Camera2d,
+        Camera {
+            order: -1, // Menu camera gets lower priority to avoid conflicts with any default cameras
             ..default()
         },
-        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -0.3, 0.3, 0.0)),
+        MenuCamera, // Add marker component for cleanup
     ));
     
     // Initial setup - create the main menu
@@ -264,7 +258,8 @@ fn handle_menu_buttons(
                     match start_hosting() {
                         Ok(port) => {
                             server_state.port = port;
-                            info!("📋 SERVER_STATE: Set server_state.port = {}", port);
+                            server_state.is_running = true;  // Set is_running to true when hosting starts
+                            info!("📋 SERVER_STATE: Set server_state.port = {}, is_running = true", port);
                             network_state.connection_status = ConnectionStatus::Hosting;
                             info!("✅ SUCCESS: Host button click completed - Hosting on port {}", port);
                         }
@@ -297,13 +292,56 @@ fn handle_menu_buttons(
                     menu_state.screen = MenuScreen::Main;
                     info!("✅ Successfully disconnected");
                 } else if start_playing_btn.is_some() {
-                    // Start the actual game
-                    info!("🚀 START PLAYING BUTTON CLICKED! Starting the actual game...");
+                    // Start the actual game session with enhanced multiplayer functionality
+                    info!("🚀 START PLAYING BUTTON CLICKED! Starting multiplayer game session...");
+                    
+                    // Check if we have enough players
+                    let total_players = network_state.connected_players.len() + 1; // +1 for local player
+                    
+                    if total_players < crate::game::MIN_PLAYERS {
+                        warn!("⚠️ Not enough players to start game! Need at least {}, have {}", 
+                            crate::game::MIN_PLAYERS, total_players);
+                        return;
+                    }
                     
                     // Update the game state to indicate game has started
                     network_state.game_started = true;
                     
-                    // Broadcast game start message to all connected peers
+                    // Start the game session using the new system
+                    info!("🎮 Starting game session with {} players", total_players);
+                    
+                    // Select random seeker
+                    let mut all_player_ids: Vec<u64> = network_state.connected_players.keys().copied().collect();
+                    all_player_ids.push(network_state.local_player_id); // Add local player
+                    
+                    if !all_player_ids.is_empty() {
+                        let mut rng = rand::thread_rng();
+                        let seeker_index = rng.gen_range(0..all_player_ids.len());
+                        let seeker_id = all_player_ids[seeker_index];
+                        
+                        // Start the game session
+                        crate::networking::start_game_session(seeker_id);
+                        info!("🎯 Game started! Player {} is the seeker", seeker_id);
+                        
+                        // Transition to game view
+                        commands.spawn((
+                            Camera3d::default(),
+                            Camera { order: 1, ..default() },
+                            Transform::from_xyz(0.0, 20.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
+                        ));
+                        
+                        // Clean up menu UI
+                        for entity in menu_camera_query.iter() {
+                            commands.entity(entity).despawn();
+                        }
+                        for entity in menu_ui_query.iter() {
+                            commands.entity(entity).despawn();
+                        }
+                        
+                        info!("🎮 Transitioned to game view");
+                    }
+                    
+                    // Broadcast game start message to all connected peers (legacy support)
                     if let Ok(socket_guard) = GAME_SOCKET.lock() {
                         if let Some(socket) = socket_guard.as_ref() {
                             let start_msg = "LUKAA_MARI_GAME_START:Starting";
@@ -499,28 +537,36 @@ fn animate_menu_title(
 }
 
 fn update_button_visibility(
-    mut host_buttons: Query<&mut Node, (With<HostButton>, Without<JoinButton>, Without<DisconnectButton>)>,
-    mut join_buttons: Query<&mut Node, (With<JoinButton>, Without<HostButton>, Without<DisconnectButton>)>,
-    mut disconnect_buttons: Query<&mut Node, (With<DisconnectButton>, Without<HostButton>, Without<JoinButton>)>,
+    mut host_buttons: Query<&mut Node, (With<HostButton>, Without<JoinButton>, Without<DisconnectButton>, Without<StartPlayingButton>)>,
+    mut join_buttons: Query<&mut Node, (With<JoinButton>, Without<HostButton>, Without<DisconnectButton>, Without<StartPlayingButton>)>,
+    mut disconnect_buttons: Query<&mut Node, (With<DisconnectButton>, Without<HostButton>, Without<JoinButton>, Without<StartPlayingButton>)>,
+    mut start_playing_buttons: Query<&mut Node, (With<StartPlayingButton>, Without<HostButton>, Without<JoinButton>, Without<DisconnectButton>)>,
     network_state: Option<Res<NetworkState>>,
+    server_state: Option<Res<ServerState>>,
 ) {
-    // If no network state yet, show host/join buttons and hide disconnect
+    // If no network state yet, show host/join buttons and hide disconnect/start playing
     let connection_status = network_state
         .as_ref()
         .map(|state| &state.connection_status)
         .unwrap_or(&ConnectionStatus::Disconnected);
     
-    // DEBUG: Log button visibility system activity
-    let host_count = host_buttons.iter().count();
-    let join_count = join_buttons.iter().count();
-    let disconnect_count = disconnect_buttons.iter().count();
+    let connected_players = network_state
+        .as_ref()
+        .map(|state| state.connected_players.len())
+        .unwrap_or(0);
     
-    info!("👁️ BUTTON_VISIBILITY: Status: {:?}, Host: {}, Join: {}, Disconnect: {}", 
-          connection_status, host_count, join_count, disconnect_count);
+    let is_hosting = server_state
+        .as_ref()
+        .map(|state| state.is_running)
+        .unwrap_or(false);
+    
+    // DEBUG: Log button visibility system activity
+    info!("👁️ BUTTON_VISIBILITY: Status: {:?}, Players: {}, Hosting: {}", 
+          connection_status, connected_players, is_hosting);
     
     match connection_status {
         ConnectionStatus::Disconnected => {
-            // Show host and join buttons, hide disconnect
+            // Show host and join buttons, hide disconnect and start playing
             for mut node in host_buttons.iter_mut() {
                 node.display = Display::Flex;
             }
@@ -530,8 +576,11 @@ fn update_button_visibility(
             for mut node in disconnect_buttons.iter_mut() {
                 node.display = Display::None;
             }
+            for mut node in start_playing_buttons.iter_mut() {
+                node.display = Display::None;
+            }
         }
-        _ => {
+        ConnectionStatus::Hosting => {
             // Hide host and join buttons, show disconnect
             for mut node in host_buttons.iter_mut() {
                 node.display = Display::None;
@@ -541,6 +590,43 @@ fn update_button_visibility(
             }
             for mut node in disconnect_buttons.iter_mut() {
                 node.display = Display::Flex;
+            }
+            // Show start playing button when hosting (AI players are available)
+            for mut node in start_playing_buttons.iter_mut() {
+                node.display = Display::Flex;
+            }
+        }
+        ConnectionStatus::Connected => {
+            // Hide host and join buttons, show disconnect
+            for mut node in host_buttons.iter_mut() {
+                node.display = Display::None;
+            }
+            for mut node in join_buttons.iter_mut() {
+                node.display = Display::None;
+            }
+            for mut node in disconnect_buttons.iter_mut() {
+                node.display = Display::Flex;
+            }
+            // Show start playing button if we're hosting (regardless of player count)
+            let start_visible = is_hosting;
+            info!("🔴 CONNECTED STATE: is_hosting={}, start_visible={}", is_hosting, start_visible);
+            for mut node in start_playing_buttons.iter_mut() {
+                node.display = if is_hosting { Display::Flex } else { Display::None };
+            }
+        }
+        _ => {
+            // Hide host and join buttons, show disconnect, hide start playing for other states
+            for mut node in host_buttons.iter_mut() {
+                node.display = Display::None;
+            }
+            for mut node in join_buttons.iter_mut() {
+                node.display = Display::None;
+            }
+            for mut node in disconnect_buttons.iter_mut() {
+                node.display = Display::Flex;
+            }
+            for mut node in start_playing_buttons.iter_mut() {
+                node.display = Display::None;
             }
         }
     }
@@ -631,6 +717,28 @@ fn create_main_menu(commands: &mut Commands) {
             )).with_children(|button_parent| {
                 button_parent.spawn((
                     Text::new("🤝 JOIN GAME"),
+                    TextFont { font_size: 24.0, ..default() },
+                    TextColor(Color::WHITE),
+                ));
+            });
+
+            // Start Playing button (only visible when hosting with connected players)
+            buttons_parent.spawn((
+                Button,
+                Node {
+                    width: Val::Px(300.0),
+                    height: Val::Px(60.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    display: Display::None, // Start hidden
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.8, 0.4, 0.0)), // Orange
+                BorderRadius::all(Val::Px(10.0)),
+                StartPlayingButton,
+            )).with_children(|button_parent| {
+                button_parent.spawn((
+                    Text::new("🚀 START PLAYING"),
                     TextFont { font_size: 24.0, ..default() },
                     TextColor(Color::WHITE),
                 ));

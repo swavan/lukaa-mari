@@ -12,6 +12,8 @@ impl Plugin for PlayerPlugin {
                 player_hiding,
                 player_seeking,
                 handle_mobile_controls,
+                sync_player_to_network,
+                handle_player_interactions_multiplayer,
             ));
     }
 }
@@ -338,5 +340,93 @@ fn handle_mobile_controls(
                 }
             }
         }
+    }
+}
+
+// New multiplayer systems
+
+fn sync_player_to_network(
+    time: Res<Time>,
+    local_players: Query<(&Player, &Transform), (With<LocalPlayer>, Changed<Transform>)>,
+    network_state: Res<crate::networking::NetworkState>,
+) {
+    if network_state.connection_status != crate::networking::ConnectionStatus::Connected {
+        return;
+    }
+    
+    for (player, transform) in local_players.iter() {
+        // Send player update to network
+        let message = crate::networking::NetworkMessage::PlayerUpdate {
+            player_id: player.id,
+            position: transform.translation.to_array(),
+            rotation: transform.rotation.to_array(),
+            is_seeker: player.is_seeker,
+            is_hidden: player.is_hidden,
+            is_found: player.is_found,
+        };
+        
+        crate::networking::broadcast_message(&message);
+    }
+}
+
+fn handle_player_interactions_multiplayer(
+    mut local_players: Query<&mut Player, With<LocalPlayer>>,
+    remote_players: Res<crate::game::MultiplayerState>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    game_state: Res<crate::game::GameState>,
+) {
+    if game_state.phase != crate::game::GamePhase::Seeking {
+        return;
+    }
+    
+    if keyboard.just_pressed(KeyCode::KeyE) {
+        for mut local_player in local_players.iter_mut() {
+            if local_player.is_seeker {
+                // Check for nearby players to "find"
+                let local_pos = Vec3::ZERO; // In a real game, you'd get this from transform
+                
+                for (remote_id, remote_player) in &remote_players.remote_players {
+                    let distance = local_pos.distance(remote_player.position);
+                    
+                    if distance < 3.0 && !remote_player.is_found {
+                        // Found a player!
+                        crate::networking::notify_player_found(local_player.id, *remote_id);
+                        info!("🎯 Found player {}!", remote_id);
+                        break;
+                    }
+                }
+            } else {
+                // Toggle hiding state
+                local_player.is_hidden = !local_player.is_hidden;
+                crate::networking::notify_player_hiding(local_player.id, local_player.is_hidden);
+                info!("Player is now {}", if local_player.is_hidden { "hidden" } else { "visible" });
+            }
+        }
+    }
+}
+
+// Helper function to get player position (for interaction checks)
+pub fn get_local_player_position(
+    local_players: Query<&Transform, With<LocalPlayer>>,
+) -> Option<Vec3> {
+    local_players.iter().next().map(|t| t.translation)
+}
+
+// Network event handlers for player updates
+pub fn handle_remote_player_update(
+    player_id: u64,
+    position: Vec3,
+    rotation: Quat,
+    is_seeker: bool,
+    is_hidden: bool,
+    is_found: bool,
+    mut remote_players: ResMut<crate::game::MultiplayerState>,
+) {
+    if let Some(remote_player) = remote_players.remote_players.get_mut(&player_id) {
+        remote_player.position = position;
+        remote_player.rotation = rotation;
+        remote_player.is_seeker = is_seeker;
+        remote_player.is_hidden = is_hidden;
+        remote_player.is_found = is_found;
     }
 }
